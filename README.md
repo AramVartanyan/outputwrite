@@ -6,7 +6,7 @@ Espressif chips. Created by Aram Vartanyan.
 | Module | Version | Purpose |
 |---|---|---|
 | `outputwrite.c/.h` | 1.1.0 | GPIO init (`ioInit`, `ioInitPdown`), input read, output write with software polarity (`OutputWrite`), ADC helpers |
-| `led_indicator.c/.h` | 1.7.0 | Non-blocking single-LED indicator: GPIO on/off by default, LEDC PWM only for breathing (on-demand); steady base, breathe, blink, heartbeat, transient flashes, fixed patterns (`ledOtaStatus`, `ledIdentify`, ...) |
+| `led_indicator.c/.h` | 1.7.1 | Non-blocking single-LED indicator: GPIO on/off by default, LEDC PWM only for breathing (on-demand); steady base, breathe, blink, heartbeat, transient flashes, fixed patterns (`ledOtaStatus`, `ledIdentify`, ...) |
 
 ## Platform support
 
@@ -127,6 +127,17 @@ ledFlashBlocking(3, 100);       // just before hap_reset_to_factory()
 
 ## Changelog
 
+- **led_indicator 1.7.1** (2026-12-01): no second LEDC pin reservation. From
+  ESP-IDF 5.4 on, every `ledc_channel_config()` reserves the output pin, and
+  the second breathe of a boot logged `W ledc: GPIO n is not usable, maybe
+  conflict with others` (breathing itself was fine). On IDF >= 5.4 the LEDC
+  timer and channel are now configured once per boot; a later `ledBreathe(true)`
+  parks the channel at the OFF level (`ledc_stop`) and only routes the pin back
+  to it (`esp_rom_gpio_connect_out_signal`, the same call the driver makes); the
+  breathe's first `ledc_update_duty()` re-enables the output. A changed pin,
+  timer, channel or frequency (`ledInit` called again with another config) still
+  gets the full configuration. Older IDF releases and the ESP8266 SDK keep the
+  previous code path unchanged. Public API, timings and patterns unchanged.
 - **led_indicator 1.7.0** (2026-07-15): internal rearchitecture — public API and
   every blink pattern/timing unchanged. (1) **Drive model:** the LED is now plain
   GPIO on/off by default; **LEDC PWM is used only for `ledBreathe`**, spun up on

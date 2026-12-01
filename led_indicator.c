@@ -1,6 +1,6 @@
 /*
  led_indicator — non-blocking single-LED status indicator
- Version: 1.7.0  (updated 2026-07-15)
+ Version: 1.7.1  (updated 2026-12-01)
  Created by Aram Vartanyan, (C) 2026
 */
 
@@ -12,6 +12,23 @@
 #include "freertos/timers.h"
 #include "freertos/task.h"
 #include "esp_log.h"
+
+/* ESP-IDF >= 5.4 reserves the LED pin on every ledc_channel_config() and warns
+   "GPIO n is not usable, maybe conflict with others" when it is reserved again.
+   There the LEDC channel is configured once per boot and a later breathe only
+   routes the pin back to it (see ledc_pwm_start). Older IDF releases and the
+   ESP8266 SDK keep the full re-configuration, unchanged. */
+#if !defined(CONFIG_IDF_TARGET_ESP8266)
+#include "esp_idf_version.h"
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 4, 0)
+#define LED_LEDC_REROUTE 1
+#include "esp_rom_gpio.h"
+#include "soc/ledc_periph.h"
+#endif
+#endif
+#ifndef LED_LEDC_REROUTE
+#define LED_LEDC_REROUTE 0
+#endif
 
 static const char *TAG = "led_ind";
 
@@ -64,6 +81,11 @@ static struct {
     uint8_t       blinks_per_grp;
     uint16_t      flash_period;
     uint16_t      gap_ms;
+#if LED_LEDC_REROUTE
+    /* LEDC timer + channel already configured (IDF >= 5.4), and with what */
+    uint8_t       ledc_ready;
+    LedConfig     ledc_cfg;
+#endif
 } s;
 
 /* ---- low-level output ------------------------------------------------------ */
@@ -106,6 +128,29 @@ static void stop_timer(void)   { xTimerStop(s.timer, 0); }
 /* ---- LEDC lifecycle: active only for the breathe window -------------------- */
 static esp_err_t ledc_pwm_start(void)          /* route the pin GPIO -> LEDC */
 {
+#if LED_LEDC_REROUTE
+    /* The timer and the channel survive ledc_pwm_stop(): ledc_stop() only parks
+       the output. If they are already set up for this exact pin/timer/channel/
+       frequency, park the output at the OFF level (as the full configuration
+       below starts it), then route the pin back to the channel -- the same call
+       the driver makes, without reserving the pin a second time. The pin is
+       already a plain GPIO output (gpio_config in ledInit / ledc_pwm_stop), and
+       the breathe's first ledc_update_duty() re-enables the parked output. */
+    if (s.ledc_ready &&
+        s.ledc_cfg.gpio        == s.cfg.gpio &&
+        s.ledc_cfg.ledcTimer   == s.cfg.ledcTimer &&
+        s.ledc_cfg.ledcChannel == s.cfg.ledcChannel &&
+        s.ledc_cfg.freqHz      == s.cfg.freqHz &&
+        ledc_stop(LEDC_LOW_SPEED_MODE, (ledc_channel_t)s.cfg.ledcChannel,
+                  s.cfg.activeLow ? 1 : 0) == ESP_OK) {
+        esp_rom_gpio_connect_out_signal((uint32_t)s.cfg.gpio,
+            (uint32_t)ledc_periph_signal[LEDC_LOW_SPEED_MODE].sig_out0_idx + s.cfg.ledcChannel,
+            false, false);
+        return ESP_OK;
+    }
+    s.ledc_ready = false;               /* full (re)configuration below */
+#endif
+
     ledc_timer_config_t tcfg = {
         .speed_mode      = LEDC_LOW_SPEED_MODE,
         .duty_resolution = LED_PWM_RES,
@@ -148,6 +193,10 @@ static esp_err_t ledc_pwm_start(void)          /* route the pin GPIO -> LEDC */
         return err;
     }
     esp_log_level_set("ledc", ESP_LOG_WARN);       /* silence the per-duty INFO flood */
+#endif
+#if LED_LEDC_REROUTE
+    s.ledc_cfg   = s.cfg;
+    s.ledc_ready = true;
 #endif
     return ESP_OK;
 }
