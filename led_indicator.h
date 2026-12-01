@@ -1,6 +1,6 @@
 /*
  led_indicator — non-blocking single-LED status indicator
- Version: 1.7.0  (updated 2026-07-15)
+ Version: 1.7.1  (updated 2026-12-01)
  Created by Aram Vartanyan, (C) 2026
 */
 
@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-#define LED_INDICATOR_VERSION "1.7.0"
+#define LED_INDICATOR_VERSION "1.7.1"
 
 /* Configuration passed at init. Nothing is read from Kconfig inside the
    library — each project supplies its own pins/options, so the module stays
