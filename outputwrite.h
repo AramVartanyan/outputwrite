@@ -1,13 +1,13 @@
 /*
  outputwrite — GPIO / Relay / ADC HAL helpers
- Version: 1.1.0  (updated 2026-06-22)
+ Version: 1.1.1  (updated 2026-12-14)
  Created by Aram Vartanyan, (C) 2026
  */
 
 #ifndef _OUTPUTWRITE_H_
 #define _OUTPUTWRITE_H_
 
-#define OUTPUTWRITE_VERSION "1.1.0"
+#define OUTPUTWRITE_VERSION "1.1.1"
 
 //#pragma once
 #include <driver/gpio.h>
@@ -82,8 +82,10 @@ void OutputWrite(bool on, gpio_num_t keyPinNumber, bool isReverse);
  * Search for errata on espressif website for more details.
  *
  * Example:
- * adc_cali_handle_t OutHandle = NULL; //adcCalibrationHandle
- * bool isCalibrated = adcCalibrationInit(ADC_UNIT_1, ADC_CHANNEL_2, ADC_ATTEN_DB_11, &OutHandle);
+ * adc_oneshot_unit_handle_t adcHandle = NULL;
+ * adc_cali_handle_t calHandle = NULL;
+ * bool isCalibrated = adcCalibrationInit(ADC_UNIT_1, ADC_CHANNEL_2, ADC_ATTEN_DB_11, &adcHandle, &calHandle);
+ * uint32_t mV = adcRead(adcHandle, ADC_CHANNEL_2, isCalibrated, calHandle);
  */
 bool adcCalibrationInit(adc_unit_t Unit, adc_channel_t Channel, adc_atten_t Attenuation, adc_oneshot_unit_handle_t *adcHandle, adc_cali_handle_t *adcCalibrationHandle);
 
@@ -93,7 +95,8 @@ bool adcCalibrationInit(adc_unit_t Unit, adc_channel_t Channel, adc_atten_t Atte
  * @param  Channel ADC_CHANNEL_0 to ADC_CHANNEL_9
  * @param  isCalibrated bool value return of the adcCalibrationInit function
  * @param  adcCalibrationHandle Output Calibration Handle
- * @return Voltage value, mV
+ * @return Voltage value, mV; 0 when the ADC is not calibrated (isCalibrated false)
+ *         -- the raw reading is then only logged at DEBUG level
  */
 uint32_t adcRead(adc_oneshot_unit_handle_t adcHandle, adc_channel_t Channel, bool isCalibrated, adc_cali_handle_t adcCalibrationHandle);
 
@@ -112,12 +115,14 @@ void adcDeinit(adc_oneshot_unit_handle_t adcHandle, bool isCalibrated, adc_cali_
 #include <esp_adc_cal.h>
 
 /**
- * @brief  Calibrate ESP ADC in esp-idf 4.x
+ * @brief  Calibrate ESP ADC1 in esp-idf 4.x
  * @param  Channel ADC_CHANNEL_0 to ADC_CHANNEL_9
- * @param  WidthBit the ADC resolution - example: ADC_BITWIDTH_12
+ * @param  WidthBit the ADC resolution - example: ADC_WIDTH_BIT_12
  * @param  Attenuation Check chip documentation
+ * @return Characteristics for adcRead (allocated once per call, keep it);
+ *         NULL when out of memory
  */
-esp_adc_cal_characteristics_t adcCalibration(const adc_channel_t Channel, adc_bits_width_t WidthBit, adc_atten_t Attenuation);
+esp_adc_cal_characteristics_t *adcCalibration(const adc_channel_t Channel, adc_bits_width_t WidthBit, adc_atten_t Attenuation);
 
 /**
  * @brief  Read the ADC in esp-idf 4.x

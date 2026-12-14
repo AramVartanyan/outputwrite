@@ -1,6 +1,6 @@
 /*
  led_indicator — non-blocking single-LED status indicator
- Version: 1.7.1  (updated 2026-12-01)
+ Version: 1.8.0  (updated 2026-12-14)
  Created by Aram Vartanyan, (C) 2026
 */
 
@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-#define LED_INDICATOR_VERSION "1.7.1"
+#define LED_INDICATOR_VERSION "1.8.0"
 
 /* Configuration passed at init. Nothing is read from Kconfig inside the
    library — each project supplies its own pins/options, so the module stays
@@ -43,16 +43,21 @@ esp_err_t ledInit(const LedConfig *cfg);
 void ledSteady(bool on);
 
 /* Continuous breathing (smooth fade with a short rest at the dark bottom of
-   each cycle), e.g. while the commissioning window is open. on=false returns to
-   the steady base level. While breathing, blink/flash calls are ignored
-   (breathing owns the LED). Requires a non-gpioOnly config for the fade; a
-   gpioOnly LED degrades to an on/off square wave. */
+   each cycle), e.g. while the commissioning window is open. on=true replaces a
+   running blink/heartbeat (it does not come back by itself). on=false ends a
+   breathe and returns to the steady base level; it does nothing otherwise — a
+   blink/heartbeat is stopped with its own call, and a running flash finishes
+   (since 1.8.0; before, on=false also stopped a blink/heartbeat and could
+   freeze a running flash). While breathing, blink/heartbeat/flash calls are
+   ignored (breathing owns the LED). Requires a non-gpioOnly config for the
+   fade; a gpioOnly LED degrades to an on/off square wave. */
 void ledBreathe(bool on);
 
 /* Continuous square on/off blink at `periodMs` half-period, until turned off
    — a persistent "busy" background (e.g. OTA in progress). Full bright <-> off
    (independent of the steady base). on=false returns to the steady base.
-   periodMs=0 -> 500 ms. */
+   Blink and heartbeat share one slot: on=true replaces a running heartbeat,
+   on=false stops either of them. periodMs=0 -> 500 ms. */
 void ledBlink(bool on, uint16_t periodMs);
 
 /* Continuous "alive" heartbeat: a short pulse (80 ms) every 2 s, until turned
@@ -78,7 +83,8 @@ void ledFlash(uint8_t times, uint16_t periodMs);
 void ledFlashGroups(uint8_t groups, uint8_t blinksPerGroup, uint16_t periodMs, uint16_t gapMs);
 
 /* Same as ledFlash() but BLOCKING (busy until done). Intended for
-   terminal/pre-reboot paths (e.g. factory reset). */
+   terminal/pre-reboot paths (e.g. factory reset). Cancels a running flash;
+   a breathe/blink/heartbeat goes on afterwards (since 1.8.0). */
 void ledFlashBlocking(uint8_t times, uint16_t periodMs);
 
 /* ---- Convenience wrappers: fixed patterns for a unified vocabulary across

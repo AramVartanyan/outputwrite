@@ -1,0 +1,2 @@
+#pragma once
+#define ADC_CALI_SCHEME_CURVE_FITTING_SUPPORTED 1

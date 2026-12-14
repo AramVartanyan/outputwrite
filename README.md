@@ -5,15 +5,15 @@ Espressif chips. Created by Aram Vartanyan.
 
 | Module | Version | Purpose |
 |---|---|---|
-| `outputwrite.c/.h` | 1.1.0 | GPIO init (`ioInit`, `ioInitPdown`), input read, output write with software polarity (`OutputWrite`), ADC helpers |
-| `led_indicator.c/.h` | 1.7.1 | Non-blocking single-LED indicator: GPIO on/off by default, LEDC PWM only for breathing (on-demand); steady base, breathe, blink, heartbeat, transient flashes, fixed patterns (`ledOtaStatus`, `ledIdentify`, ...) |
+| `outputwrite.c/.h` | 1.1.1 | GPIO init (`ioInit`, `ioInitPdown`), input read, output write with software polarity (`OutputWrite`), ADC helpers |
+| `led_indicator.c/.h` | 1.8.0 | Non-blocking single-LED indicator: GPIO on/off by default, LEDC PWM only for breathing (on-demand); steady base, breathe, blink, heartbeat, transient flashes, fixed patterns (`ledOtaStatus`, `ledIdentify`, ...) |
 
 ## Platform support
 
 | Platform | outputwrite | led_indicator |
 |---|---|---|
 | ESP-IDF 5.x (ESP32 family) | full (incl. calibrated ADC via `esp_adc`) | full |
-| ESP-IDF 4.x | full (legacy `esp_adc_cal`) | full |
+| ESP-IDF 4.x | full (legacy `esp_adc_cal`; builds again since 1.1.1) | full |
 | ESP8266_RTOS_SDK v3.4 | GPIO part (ADC helpers compile out) | full, since 1.5.3 |
 
 The version gating is automatic: `outputwrite.h` selects the ADC API by
@@ -103,7 +103,7 @@ Two internal engines; every public function is a thin wrapper over one of them:
   a gap), then back to the background. Wrappers: `ledFlash`, `ledFlashGroups`,
   `ledTxFlash`, `ledOverheated`, `ledResetNetwork`, `ledNotifyFlash`,
   `ledIdentify`.
-- `start_cycle()` — continuous pattern until stopped. Wrappers: `ledBlink`
+- `set_cycle()` — continuous pattern until stopped. Wrappers: `ledBlink`
   (full↔off, symmetric), `ledHeartbeat` (opposite-of-base pulse, 80/1920 ms),
   `ledOtaStatus` (a slow blink).
 
@@ -112,7 +112,80 @@ The persistent backgrounds — **steady**, **breathe**, **cycle** (blink/heartbe
 suppressed while a background runs. **While breathing, the library ignores
 flash/cycle calls** (breathing owns the LED). `ledFlashBlocking` (wrapped by
 `ledResetOk`) is the only blocking call — for terminal paths such as just before
-a factory reset, where the pattern must complete before the reset call.
+a factory reset, where the pattern must complete before the reset call. Since
+1.8.0 the background goes on after it.
+
+## Usage rules (led_indicator 1.8.0)
+
+The model: one **steady base** (`ledSteady`), at most one **background**
+(breathe, heartbeat, or blink / `ledOtaStatus`) and short **flashes** over the
+steady base (`ledFlash`, `ledFlashGroups`, `ledTxFlash`, `ledIdentify`, ...).
+
+1. **Stop each background with its own call.** `ledBreathe(false)` ends only a
+   breathe. A heartbeat is stopped with `ledHeartbeat(false)`, a blink with
+   `ledBlink(false, 0)` / `ledOtaStatus(false)`. *Changed in 1.8.0:* before,
+   `ledBreathe(false)` also stopped a heartbeat or blink.
+2. **Heartbeat and blink share one slot.** `ledOtaStatus(true)` /
+   `ledBlink(true, ...)` replace a running heartbeat, and `ledBlink(false, ...)`
+   / `ledOtaStatus(false)` stop a heartbeat too. A heartbeat does not come back
+   by itself after an OTA blink: start it again if it is still wanted.
+3. **Breathe takes precedence.** `ledBreathe(true)` replaces a heartbeat or
+   blink (they do not come back by themselves). `ledHeartbeat(true)` and
+   `ledBlink(true, ...)` are ignored while breathing: end the breathe first.
+4. **Flashes are not queued.** A flash requested while a breathe, heartbeat or
+   blink runs is dropped.
+5. **Start a background only on a change of state.** Calling
+   `ledBreathe(true)` or `ledHeartbeat(true)` again restarts its cycle (a
+   visible jump). Keep the current indication in the application and call the
+   library only when it changes.
+6. **`ledSteady()` can be called at any time.** It applies at once when nothing
+   else runs, otherwise when the flash or background ends. The heartbeat pulse
+   is the opposite of the base, so set the base before `ledHeartbeat(true)`.
+7. **`ledFlashBlocking()` / `ledResetOk()` block the caller.** Meant for a
+   confirmation just before a restart. They cancel a running flash; a
+   background goes on afterwards (since 1.8.0).
+8. **Not from an ISR.** Call the API from one task context (see Concurrency).
+9. **`ledInit()` once per configuration.** `LedConfig` has no `onPercent`
+   (removed in 1.7.0); "on" is full brightness. `gpioOnly = true` drives the
+   pin as plain GPIO (breathe becomes an on/off square wave).
+
+Recommended way to switch the indication:
+
+```c
+enum { IND_STEADY, IND_BREATHE, IND_HEARTBEAT };
+
+static void indication_set(int target)
+{
+    static int current = -1;
+    if (target == current) {
+        return;                       /* rule 5 */
+    }
+    current = target;
+    ledBreathe(false);                /* rule 1: stop every background */
+    ledHeartbeat(false);              /* with its own call             */
+    if (target == IND_BREATHE) {
+        ledBreathe(true);
+    } else if (target == IND_HEARTBEAT) {
+        ledHeartbeat(true);
+    }
+}
+/* The base is updated separately, on every change: ledSteady(on); */
+```
+
+**Upgrading from an older version:** look for every `ledBreathe(false)` that
+is meant to stop a heartbeat or blink and add the matching stop call (or use
+the function above). A project still on 1.0.x must also drop `.onPercent`
+from its `LedConfig` initializer.
+
+## Host test
+
+`test/host/run.sh` compiles `led_indicator.c` and `outputwrite.c` unchanged
+against a small simulation of the ESP-IDF / FreeRTOS calls (virtual time, one
+timer service task with its command queue) and checks the LED level over time:
+every public call, the usage rules above, a public call preempting the timer
+callback at every step, and the GPIO / ADC helpers. Three builds: ESP-IDF 5.5
+(LEDC re-route path), ESP-IDF 5.3 and ESP8266_RTOS_SDK. It needs only `gcc`
+and runs in a few seconds; see `test/host/README.md`.
 
 ## Typical usage (window-cover firmware)
 
@@ -127,6 +200,37 @@ ledFlashBlocking(3, 100);       // just before hap_reset_to_factory()
 
 ## Changelog
 
+- **led_indicator 1.8.0** (2026-12-14):
+  - `ledBreathe(false)` ends only a breathe. A running flash finishes and
+    returns to the base; a blink / heartbeat goes on. Before, a call while a
+    flash ran over the steady base stopped the timer half-way: the LED could
+    stay lit over a dark base and ignore `ledSteady()` (or a heartbeat started
+    right after never ran) until the next flash or background. **Behaviour
+    change:** a heartbeat / blink is no longer stopped by `ledBreathe(false)`;
+    stop it with `ledHeartbeat(false)` / `ledBlink(false, 0)` /
+    `ledOtaStatus(false)` (see "Usage rules").
+  - `ledFlashBlocking()` / `ledResetOk()`: the breathe / blink / heartbeat that
+    ran before goes on afterwards. Before, it stayed frozen (timer stopped),
+    which only mattered when no restart followed.
+  - "Usage rules" section and a host test (`test/host`).
+- **outputwrite 1.1.1** (2026-12-14):
+  - `ioInit` / `ioInitPdown`: `gpio_config_t` is zero-initialised. A field
+    the functions do not set held stack garbage: `hys_ctrl_mode` (GPIO
+    hysteresis) on chips that have it — ESP32-C5, C61, H2, H21, P4 with
+    ESP-IDF 5.x — and any field a later ESP-IDF adds. Now such fields keep the
+    IDF defaults. No change on chips without extra fields (e.g. ESP32, C3,
+    C6, ESP8266).
+  - `adcRead` (ESP-IDF 5.x): the per-read raw / voltage lines are DEBUG
+    instead of INFO.
+  - ESP-IDF 4.x builds again: `adcCalibration()` returns
+    `esp_adc_cal_characteristics_t *` (it returned a pointer from a function
+    declared to return the struct), checks the allocation, and the missing
+    FreeRTOS / `stdlib.h` includes are added; `CMakeLists.txt` requires
+    `esp_adc_cal` instead of `esp_adc` on ESP-IDF 4.x. Checked by compiling
+    against the ESP-IDF v4.4.8 headers.
+  - `outputwrite.h`: the `adcCalibrationInit` example passes all five
+    arguments; the ESP-IDF 4.x width constant is `ADC_WIDTH_BIT_12`;
+    `adcRead` documents that it returns 0 without calibration.
 - **led_indicator 1.7.1** (2026-12-01): no second LEDC pin reservation. From
   ESP-IDF 5.4 on, every `ledc_channel_config()` reserves the output pin, and
   the second breathe of a boot logged `W ledc: GPIO n is not usable, maybe
