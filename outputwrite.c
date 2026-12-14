@@ -1,6 +1,6 @@
 /*
  outputwrite — GPIO / Relay / ADC HAL helpers
- Version: 1.1.0  (updated 2026-06-22)
+ Version: 1.1.1  (updated 2026-12-14)
  Created by Aram Vartanyan, (C) 2026
  */
 
@@ -16,7 +16,7 @@ const static char *TAG = "InputOutput";
 
 esp_err_t ioInit(gpio_num_t keyPinNumber, bool isOutput, bool isPullUp) {
     
-    gpio_config_t io_conf;
+    gpio_config_t io_conf = { 0 };   /* fields not set below keep the IDF defaults */
 
     io_conf.pin_bit_mask = 1ULL << keyPinNumber;
     io_conf.intr_type = GPIO_INTR_DISABLE; //GPIO_INTR_DISABLE or GPIO_INTR_ANYEDGE
@@ -40,7 +40,7 @@ esp_err_t ioInit(gpio_num_t keyPinNumber, bool isOutput, bool isPullUp) {
 
 esp_err_t ioInitPdown(gpio_num_t keyPinNumber, bool isOutput, bool isPullDwn) {
     
-    gpio_config_t io_conf;
+    gpio_config_t io_conf = { 0 };   /* fields not set below keep the IDF defaults */
 
     io_conf.pin_bit_mask = 1ULL << keyPinNumber;
     io_conf.intr_type = GPIO_INTR_DISABLE;
@@ -150,10 +150,10 @@ uint32_t adcRead(adc_oneshot_unit_handle_t adcHandle, adc_channel_t Channel, boo
     int Voltage = 0;
 
     ESP_ERROR_CHECK_WITHOUT_ABORT(adc_oneshot_read(adcHandle, Channel, &RawReading));
-    ESP_LOGI(TAG, "ADC%d Channel[%d] Raw Data: %d", ADC_UNIT_1 + 1, Channel, RawReading);
+    ESP_LOGD(TAG, "ADC%d Channel[%d] Raw Data: %d", ADC_UNIT_1 + 1, Channel, RawReading);
     if (isCalibrated) {
         ESP_ERROR_CHECK_WITHOUT_ABORT(adc_cali_raw_to_voltage(adcCalibrationHandle, RawReading, &Voltage));
-        ESP_LOGI(TAG, "ADC%d Channel[%d] Cali Voltage: %d mV", ADC_UNIT_1 + 1, Channel, Voltage);
+        ESP_LOGD(TAG, "ADC%d Channel[%d] Cali Voltage: %d mV", ADC_UNIT_1 + 1, Channel, Voltage);
     }
     return Voltage;
 }
@@ -181,6 +181,10 @@ void adcDeinit(adc_oneshot_unit_handle_t adcHandle, bool isCalibrated, adc_cali_
 
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(4, 1, 0)
 
+#include <stdlib.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
 #define DEFAULT_VREF    1100
 
 //esp32 - ADC_BITWIDTH_9, ADC_BITWIDTH_10, ADC_BITWIDTH_11, ADC_BITWIDTH_12
@@ -188,9 +192,9 @@ void adcDeinit(adc_oneshot_unit_handle_t adcHandle, bool isCalibrated, adc_cali_
 //esp32s3 ADC_BITWIDTH_12
 //static const adc_channel_t Channel = ADC_CHANNEL_6;     //GPIO34 if ADC1
 
-esp_adc_cal_characteristics_t adcCalibration(const adc_channel_t Channel, adc_bits_width_t WidthBit, adc_atten_t Attenuation) {
+esp_adc_cal_characteristics_t *adcCalibration(const adc_channel_t Channel, adc_bits_width_t WidthBit, adc_atten_t Attenuation) {
     
-    static esp_adc_cal_characteristics_t *adc_chars;
+    esp_adc_cal_characteristics_t *adc_chars;
     
     //Check if Two Point or Vref are burned into eFuse
     if (esp_adc_cal_check_efuse(ESP_ADC_CAL_VAL_EFUSE_TP) == ESP_OK) {
@@ -207,10 +211,14 @@ esp_adc_cal_characteristics_t adcCalibration(const adc_channel_t Channel, adc_bi
 
     //Configure ADC
     adc1_config_width(WidthBit);
-    adc1_config_channel_atten(Channel, Attenuation); //ADC_ATTEN_DB_0 => 0 to 800 mV, ADC_ATTEN_DB_2_5 => 0 to 1100 mV
+    adc1_config_channel_atten((adc1_channel_t)Channel, Attenuation); //ADC_ATTEN_DB_0 => 0 to 800 mV, ADC_ATTEN_DB_2_5 => 0 to 1100 mV
 
     //Characterize ADC
     adc_chars = calloc(1, sizeof(esp_adc_cal_characteristics_t));
+    if (adc_chars == NULL) {
+        ESP_LOGE(TAG, "ADC calibration: no memory");
+        return NULL;
+    }
     esp_adc_cal_value_t val_type = esp_adc_cal_characterize(ADC_UNIT_1, Attenuation, WidthBit, DEFAULT_VREF, adc_chars);
     
     if (val_type == ESP_ADC_CAL_VAL_EFUSE_TP) {

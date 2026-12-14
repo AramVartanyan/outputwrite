@@ -1,6 +1,6 @@
 /*
  led_indicator — non-blocking single-LED status indicator
- Version: 1.7.1  (updated 2026-12-01)
+ Version: 1.8.0  (updated 2026-12-14)
  Created by Aram Vartanyan, (C) 2026
 */
 
@@ -431,8 +431,13 @@ void ledBreathe(bool on)
             run_background();
         }
     } else {
+        if (s.bg != BG_BREATHE) {                 /* only ends a breathe (1.8.0): a running */
+            return;                               /* flash / blink / heartbeat goes on      */
+        }
         s.bg = BG_STEADY;
-        stop_timer();
+        if (s.fx == FX_NONE) {                    /* a flash keeps the timer and returns    */
+            stop_timer();                         /* to the base when it ends               */
+        }
         if (s.pwm_active) {                       /* hand the pin back to GPIO */
             ledc_pwm_stop();
             s.pwm_active = false;
@@ -486,6 +491,7 @@ void ledFlashBlocking(uint8_t times, uint16_t periodMs)
         apply_duty(base ? LED_MAX_DUTY : 0);          /* base */
         vTaskDelay(pdMS_TO_TICKS(periodMs));
     }
+    run_background();                                 /* breathe / blink / heartbeat go on (1.8.0) */
 }
 
 /* ---- convenience wrappers: fixed patterns, unified across devices ---------- */
